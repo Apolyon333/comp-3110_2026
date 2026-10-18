@@ -1,0 +1,15 @@
+# Archivos compilados
+*.class
+
+# Directorios de compilación (si usan IDEs)
+/bin/
+/out/
+/build/
+
+# Configuraciones de IDEs
+.idea/
+*.iml
+.vscode/
+
+# OS files
+.DS_Store
