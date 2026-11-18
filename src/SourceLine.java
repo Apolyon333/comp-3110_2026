@@ -2,7 +2,8 @@
  * The rationale behind this is to save not only the original line
  * of a file and its line number, but also the normalized version of the line.
  * 
- * If the orignialText is nos used in any instance, we may erase the originalText variable.
+ * If the orignialText is nos used in any instance, we may erase the 
+ * originalText variable.
  */
 public class SourceLine {
 
@@ -29,7 +30,7 @@ public class SourceLine {
         return normalizedText;
     }
 
-    // I do not know if this will be useful, but programming it was fast, just in case.
+    // I do not know if this will be useful, just in case.
     public boolean isBlank() {
         return normalizedText.equals("");
     }
