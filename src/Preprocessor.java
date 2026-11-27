@@ -2,7 +2,7 @@
  * Step 1: Normalizing.
  *
  * Normalizes the text of a line. First we convert everything to low case letters,
- * then we replace every space and tab with "".
+ * then we replace every space and tab with " ".
  */
 public class Preprocessor {
 

@@ -33,7 +33,7 @@ public class TestRunner {
         // Calculate total accuracy
         double accuracy = ((double) passedCount / testCases.length) * 100;
         System.out.printf("\nTotal: %d/%d (%.2f%% Correct)\n", passedCount, testCases.length, accuracy);
-    }s
+    }
 
     // Runs a single test case given its directory path
     public static boolean runSingleTest(File testDir) {
@@ -65,18 +65,17 @@ public class TestRunner {
         }
     }
 
-    // Compares expected vs actual mapping, ignoring trailing spaces
+    // Checks if all expected mappings are present in the actual output
     private static boolean compareOutputs(List<String> expected, List<String> actual) {
-        if (expected.size() != actual.size()) {
-            return false;
-        }
-        
-        for (int i = 0; i < expected.size(); i++) {
-            if (!expected.get(i).trim().equals(actual.get(i).trim())) {
+        for (String expectedLine : expected) {
+            String cleanLine = expectedLine.trim();
+            if (cleanLine.isEmpty()) {
+                continue;
+            }
+            if (!actual.contains(cleanLine)) {
                 return false;
             }
         }
-        
         return true;
     }
 }

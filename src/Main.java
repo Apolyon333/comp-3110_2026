@@ -68,6 +68,11 @@ public class Main {
             // 4. Detect Line Splits.
             // 5. Append the resulting mappings in "X-Y" format to 'actualOutput'.
 
+            // Print the final mappings
+            for (String mapping : actualOutput) {
+                System.out.println(mapping);
+            }
+
         } catch (IOException e) {
             System.out.println("Could not read the file: " + e.getMessage());
         }
