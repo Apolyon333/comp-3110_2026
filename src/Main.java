@@ -22,6 +22,25 @@ public class Main {
     public static final String GREEN = "\u001B[32m";
 
     public static void main(String[] args) {
+        // Goal 3: Bug commit analysis
+if (args.length >= 1 && args[0].equals("--analyze")) {
+
+    String repoPath = args.length >= 2
+            ? args[1] : ".";
+
+    try {
+        CommitAnalyzer.analyzeRepository(repoPath);
+
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        System.out.println("Analysis interrupted.");
+
+    } catch (java.io.IOException e) {
+        System.out.println(e.getMessage());
+    }
+
+    return;
+}
         if (args.length == 1 && args[0].equals("--test")) {
             TestRunner.runAllTests("dataset");
             return;
