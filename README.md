@@ -36,7 +36,6 @@ All commands are run from the repository root after building.
 | Goal 3: find bug-fixing commits and trace them with LHDiff | `java -cp bin Main --analyze [repository_path]` |
 | Goal 3: the same, traced with `git blame` (baseline) | `java -cp bin Main --analyze-blame [repository_path]` |
 | Goal 3: trace one fixing commit | `java -cp bin Main --bonus <repository_path> <fix_commit> [max_depth]` |
-| Goal 3: run the controlled Goal 3 tests | `java -cp bin Main --bonus-test` |
 
 Example:
 
