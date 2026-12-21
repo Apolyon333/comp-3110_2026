@@ -51,7 +51,14 @@ final class BonusTests {
         }
         @Override public void close() throws IOException {
             try (var walk = Files.walk(dir)) {
-                for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+                for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+    if (System.getProperty("os.name").startsWith("Windows")
+            && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+        Files.setAttribute(p, "dos:readonly", false,
+                LinkOption.NOFOLLOW_LINKS);
+    }
+    Files.delete(p);
+}
             }
         }
     }
