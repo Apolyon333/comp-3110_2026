@@ -1,255 +1,224 @@
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.IOException;
-import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.LinkedHashSet;
-import java.util.Set;
-import java.util.regex.Matcher;
+import java.nio.file.Path;
+import java.util.*;
 import java.util.regex.Pattern;
 
-public class CommitAnalyzer {
+/**
+ * Bonus: a backward line-tracking-based investigation of known bug fixes.
+ * The output is a set of potential introducing commits, NOT proof of causation.
+ */
+public final class CommitAnalyzer {
+    private static final int MAX_DEPTH = 200;
+    private static final long MAX_PAIR_CELLS = 6_000_000;
+    private static final Pattern FIX_WORD = Pattern.compile(
+            "\\b(fix(?:es|ed|ing)?|bug|defect|regression|hotfix|patch)\\b",
+            Pattern.CASE_INSENSITIVE);
 
-    // Identify potential bug-fixing commits.
+    /** Advisory only; callers must select a known bug-fixing commit. */
     public static boolean isBugFix(String commitMessage) {
-
-        if (commitMessage == null) {
-            return false;
-        }
-
-        String message = commitMessage.toLowerCase(
-                java.util.Locale.ROOT);
-
-        return Pattern.compile(
-                "\\b(fix|fixes|fixed|fixing|bug|bugs|"
-                + "defect|regression|hotfix|crash|crashes)\\b"
-        ).matcher(message).find();
+        return commitMessage != null && FIX_WORD.matcher(commitMessage).find();
     }
 
-    // Execute a Git command inside the selected repository.
-    private static List<String> runGit(
-            String repoPath, String... args)
-            throws IOException, InterruptedException {
-
-        List<String> command = new ArrayList<>();
-        command.add("git");
-
-        for (String arg : args) {
-            command.add(arg);
+    record Candidate(String fixPath, int fixedOldLine, String fixKind,
+                     String commit, String originPath, int originLine,
+                     String reason, int tracedTransitions, String sourceText) {}
+    record Unresolved(String path, int line, String reason) {}
+    record Result(String fixCommit, String subject, boolean messageHint,
+                  List<Candidate> candidates, List<Unresolved> unresolved,
+                  List<String> notes, int changedOldLines, int additionsOnlyFiles) {
+        Set<String> commits() {
+            Set<String> commits = new TreeSet<>();
+            for (Candidate candidate : candidates) commits.add(candidate.commit());
+            return commits;
         }
-
-        ProcessBuilder builder =
-                new ProcessBuilder(command);
-
-        builder.directory(new File(repoPath));
-        builder.redirectErrorStream(true);
-
-        Process process = builder.start();
-
-        List<String> output = new ArrayList<>();
-
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(process.getInputStream(),
-                        java.nio.charset.StandardCharsets.UTF_8))) {
-
-            String line;
-
-            while ((line = reader.readLine()) != null) {
-                output.add(line);
-            }
-        }
-
-        int exitCode = process.waitFor();
-
-        if (exitCode != 0) {
-            throw new IOException(
-                    "Git command failed: " + output);
-        }
-
-        return output;
     }
 
-    // Check whether a file is a supported source code file.
-    private static boolean isSourceFile(String file) {
+    private record Group(List<Integer> oldLines, List<Integer> newLines) {}
+    private record PairKey(String parent, String current, String oldPath, String newPath) {}
+    private record PairData(List<SourceLine> oldLines, List<SourceLine> newLines,
+                            Map<Integer, Group> byOld, Map<Integer, Group> byNew) {}
+    private record Origin(String hash, String path, int line, String reason, int depth) {}
 
-        return file.matches(
-                "(?i).+\\.(java|py|c|cpp|h|hpp|cs|js|ts|go|rs|kt)$");
+    private final GitHistory git;
+    // Keep only a small number of mapped file pairs to limit memory use. Reused
+    // across nearby traces, so a fix with multiple changed lines does not repeat work.
+    private final Map<PairKey, PairData> pairs = new LinkedHashMap<>(32, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<PairKey, PairData> entry) {
+            return size() > 32;
+        }
+    };
+
+    private CommitAnalyzer(Path repo) throws IOException { git = new GitHistory(repo); }
+
+    public static Result analyze(Path repo, String fix) throws IOException {
+        return analyze(repo, fix, MAX_DEPTH);
     }
 
-    // Analyze one potential bug-fixing commit.
-    public static void analyzeCommit(
-            String repoPath, String commit)
-            throws IOException, InterruptedException {
-
-        commit = runGit(repoPath, "rev-parse",
-                "--verify", commit + "^{commit}").get(0);
-
-        String message = runGit(repoPath,
-                "show", "-s", "--format=%s", commit).get(0);
-
-        if (!isBugFix(message)) {
-            return;
+    public static Result analyze(Path repo, String fix, int maxDepth) throws IOException {
+        if (maxDepth < 1 || maxDepth > 5000) {
+            throw new IllegalArgumentException("History depth must be between 1 and 5000");
         }
+        return new CommitAnalyzer(repo).find(fix, maxDepth);
+    }
 
-        List<String> parents = runGit(repoPath,
-                "rev-list", "--parents", "-n", "1", commit);
+    private Result find(String fixRef, int maxDepth) throws IOException {
+        String fix = git.resolve(fixRef);
+        String subject = git.subject(fix);
+        String parent = git.firstParent(fix);
+        if (parent == null) throw new IllegalArgumentException("The selected fix has no parent commit");
+        // Fails clearly if the fixing commit's parent is missing in a shallow clone.
+        git.resolve(parent);
+        List<Candidate> candidates = new ArrayList<>();
+        List<Unresolved> unresolved = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        int changed = 0, additionsOnly = 0;
 
-        String[] hashes = parents.get(0).split("\\s+");
-
-        // Skip root and merge commits.
-        if (hashes.length != 2) {
-            return;
-        }
-
-        String parent = hashes[1];
-
-        List<String> files = runGit(repoPath,
-                "diff", "--no-renames", "--name-only",
-                "--diff-filter=MD", parent, commit, "--");
-
-        Set<String> reported = new LinkedHashSet<>();
-
-        System.out.println("\n=================================");
-        System.out.println("Potential Bug-Fixing Commit: "
-                + commit);
-        System.out.println("Message: " + message);
-
-        for (String file : files) {
-
-            if (!isSourceFile(file)) {
+        for (GitHistory.Change change : git.diff(parent, fix)) {
+            if (change.oldPath() == null) {
+                additionsOnly++;
+                notes.add("Added file (no earlier lines to trace): " + change.newPath());
                 continue;
             }
-
-            List<String> diff = runGit(repoPath,
-                    "diff", "--no-ext-diff",
-                    "--no-renames", "--no-color",
-                    "--unified=0",
-                    parent, commit, "--", file);
-
-            int oldLine = 0;
-            boolean insideHunk = false;
-
-            Pattern hunkPattern = Pattern.compile(
-                    "^@@ -(\\d+)(?:,\\d+)? "
-                    + "\\+\\d+(?:,\\d+)? @@.*");
-
-            for (String line : diff) {
-
-                Matcher matcher = hunkPattern.matcher(line);
-
-                if (matcher.matches()) {
-
-                    oldLine = Integer.parseInt(
-                            matcher.group(1));
-
-                    insideHunk = true;
-                    continue;
-                }
-
-                if (!insideHunk) {
-                    continue;
-                }
-
-                // Removed lines also represent the old
-                // version of modified source code lines.
-                if (line.startsWith("-")) {
-
-                    String code = line.substring(1).trim();
-
-                    if (!code.isEmpty()
-                            && !code.startsWith("//")
-                            && !code.startsWith("/*")
-                            && !code.startsWith("*")
-                            && !code.startsWith("#")) {
-
-                        List<String> blame = runGit(repoPath,
-                                "blame", "--line-porcelain",
-                                "-L", oldLine + "," + oldLine,
-                                parent, "--", file);
-
-                        if (!blame.isEmpty()) {
-
-                            String introducingCommit =
-                                    blame.get(0).split("\\s+")[0];
-
-                            String key = file + ":" + oldLine
-                                    + ":" + introducingCommit;
-
-                            if (reported.add(key)) {
-
-                                String introducingMessage =
-                                        runGit(repoPath,
-                                                "show", "-s",
-                                                "--format=%s",
-                                                introducingCommit)
-                                                .get(0);
-
-                                System.out.println("\nFile: " + file);
-                                System.out.println("Affected old line: "
-                                        + oldLine);
-                                System.out.println("Old code: " + code);
-                                System.out.println(
-                                        "Potential Bug-Introducing Commit: "
-                                        + introducingCommit);
-                                System.out.println(
-                                        "Introducing Message: "
-                                        + introducingMessage);
-                            }
-                        }
-                    }
-
-                    oldLine++;
-
-                } else if (line.startsWith(" ")) {
-                    oldLine++;
+            if (change.status().equals("T")) {
+                notes.add("Skipped file type change: " + change.oldPath());
+                continue;
+            }
+            PairData pair;
+            try {
+                pair = map(parent, fix, change.oldPath(), change.newPath());
+            } catch (IOException e) {
+                notes.add("Skipped " + change.oldPath() + ": " + e.getMessage());
+                continue;
+            }
+            int before = changed;
+            for (SourceLine old : pair.oldLines()) {
+                if (!traceable(old)) continue;
+                int n = old.getLineNumber();
+                Group group = pair.byOld().get(n);
+                if (group != null && equivalent(pair, group)) continue;
+                changed++;
+                String kind = group == null || group.newLines().isEmpty() ? "deleted" : "modified";
+                try {
+                    Origin origin = trace(parent, change.oldPath(), n, maxDepth);
+                    candidates.add(new Candidate(change.oldPath(), n, kind, origin.hash(),
+                            origin.path(), origin.line(), origin.reason(), origin.depth(),
+                            old.getOriginalText().strip()));
+                } catch (IOException e) {
+                    // Do not turn truncated/inaccessible history into a false origin.
+                    unresolved.add(new Unresolved(change.oldPath(), n, e.getMessage()));
                 }
             }
-        }
-
-        if (reported.isEmpty()) {
-            System.out.println(
-                    "No traceable modified/deleted source lines found.");
-        }
-
-        System.out.println("=================================");
-    }
-
-    // Analyze the repository's reachable commit history.
-    public static void analyzeRepository(String repoPath)
-            throws IOException, InterruptedException {
-
-        List<String> commits = runGit(repoPath,
-                "log", "--format=%H");
-
-        for (String commit : commits) {
-            analyzeCommit(repoPath, commit);
-        }
-    }
-
-    public static void main(String[] args) {
-
-        String repoPath = args.length > 0 ? args[0] : ".";
-
-        try {
-
-            System.out.println("===== BUG COMMIT ANALYSIS =====");
-
-            if (args.length > 1) {
-                analyzeCommit(repoPath, args[1]);
-            } else {
-                analyzeRepository(repoPath);
+            if (changed == before && !pair.oldLines().isEmpty()) {
+                notes.add("No changed non-comment old lines to trace in " + change.oldPath()
+                        + " (possibly insertion-only or formatting-only).");
             }
-
-            System.out.println("\nAnalysis complete.");
-
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            System.err.println("Analysis interrupted.");
-
-        } catch (IOException e) {
-            System.err.println("Error: " + e.getMessage());
         }
+        return new Result(fix, subject, isBugFix(subject), List.copyOf(candidates),
+                List.copyOf(unresolved), List.copyOf(notes), changed, additionsOnly);
+    }
+
+    private Origin trace(String current, String path, int line, int maxDepth) throws IOException {
+        for (int depth = 0; depth <= maxDepth; depth++) {
+            String parent = git.firstParent(current);
+            if (parent == null) return new Origin(current, path, line, "root snapshot", depth);
+            if (depth == maxDepth) throw new IOException("History depth limit reached");
+            GitHistory.Change change = null;
+            for (GitHistory.Change item : git.diff(parent, current)) {
+                if (path.equals(item.newPath())) { change = item; break; }
+            }
+            if (change == null) {
+                // File not changed: same physical line in the first parent.
+                current = parent;
+                continue;
+            }
+            if (change.oldPath() == null) {
+                return new Origin(current, path, line, "line in newly added file", depth);
+            }
+            if (change.status().equals("T")) throw new IOException("Historical file type change");
+            PairData pair = map(parent, current, change.oldPath(), path);
+            Group group = pair.byNew().get(line);
+            if (group == null) return new Origin(current, path, line, "line added", depth);
+            if (group.oldLines().size() != 1 || group.newLines().size() != 1) {
+                // A single unambiguous predecessor is required; grouped ancestry
+                // could have multiple sources. Report it explicitly rather than guessing.
+                return new Origin(current, path, line, "grouped mapping (ambiguous ancestry)", depth);
+            }
+            if (!equivalent(pair, group)) {
+                return new Origin(current, path, line, "line text modified", depth);
+            }
+            line = group.oldLines().get(0);
+            path = change.oldPath();
+            current = parent;
+        }
+        throw new IOException("History depth limit reached");
+    }
+
+    private PairData map(String parent, String current, String oldPath, String newPath) throws IOException {
+        PairKey key = new PairKey(parent, current, oldPath, newPath);
+        PairData cached = pairs.get(key);
+        if (cached != null) return cached;
+        List<SourceLine> oldLines = git.read(parent, oldPath);
+        List<SourceLine> newLines = git.read(current, newPath);
+        if ((long) oldLines.size() * newLines.size() > MAX_PAIR_CELLS) {
+            throw new GitHistory.UnsupportedFileException("line-pair comparison exceeds 6 million cells");
+        }
+        Map<Integer, Group> byOld = new HashMap<>();
+        Map<Integer, Group> byNew = new HashMap<>();
+        // The original five-step LHDiff pipeline is the sole source of
+        // line correspondences, including deletion, movement and grouped mappings.
+        for (String mapping : LineTracker.map(oldLines, newLines)) {
+            String[] fields = mapping.split("-", 2);
+            List<Integer> sources = numbers(fields[0]);
+            List<Integer> targets = fields[1].equals("-1") ? List.of() : numbers(fields[1]);
+            Group group = new Group(sources, targets);
+            for (int old : sources) byOld.put(old, group);
+            for (int target : targets) byNew.put(target, group);
+        }
+        PairData result = new PairData(oldLines, newLines, byOld, byNew);
+        pairs.put(key, result);
+        return result;
+    }
+
+    private static List<Integer> numbers(String text) {
+        return Arrays.stream(text.split(",")).map(Integer::parseInt).toList();
+    }
+
+    private static boolean equivalent(PairData pair, Group group) {
+        if (group.newLines().isEmpty()) return false;
+        // Case-sensitive comparison: LHDiff normalizes case to find candidates,
+        // but changing the case of an identifier can be a meaningful code edit.
+        return join(pair.oldLines(), group.oldLines()).equals(join(pair.newLines(), group.newLines()));
+    }
+
+    private static String join(List<SourceLine> lines, List<Integer> numbers) {
+        StringJoiner text = new StringJoiner(" ");
+        for (int n : numbers) text.add(lines.get(n - 1).getOriginalText().strip());
+        return text.toString();
+    }
+
+    private static boolean traceable(SourceLine line) {
+        String text = line.getOriginalText().strip();
+        return !text.isEmpty() && !text.startsWith("//") && !text.startsWith("/*")
+                && !text.startsWith("*/") && !text.startsWith("* ");
+    }
+
+    static void print(Result result) {
+        System.out.println("Bug-fixing commit: " + result.fixCommit());
+        System.out.println("Subject: " + result.subject());
+        System.out.println("Fix-keyword hint: " + result.messageHint() + " (advisory only)");
+        System.out.println("Changed/deleted old lines considered: " + result.changedOldLines());
+        for (Candidate c : result.candidates()) {
+            System.out.printf("  %s:%d (%s) -> %s %s:%d [%s, %d transitions]%n    %s%n",
+                    c.fixPath(), c.fixedOldLine(), c.fixKind(), c.commit(),
+                    c.originPath(), c.originLine(), c.reason(), c.tracedTransitions(), c.sourceText());
+        }
+        for (Unresolved u : result.unresolved()) {
+            System.out.printf("  UNRESOLVED %s:%d: %s%n", u.path(), u.line(), u.reason());
+        }
+        for (String note : result.notes()) System.out.println("  NOTE: " + note);
+        System.out.println("Potential introducing commits (" + result.commits().size() + "):");
+        for (String hash : result.commits()) System.out.println("  " + hash);
+        System.out.println("Unresolved old lines: " + result.unresolved().size());
+        System.out.println("These are heuristic suspects, not proven causes.");
     }
 }
