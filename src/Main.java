@@ -4,7 +4,12 @@ import java.nio.file.Path;
 public class Main {
     public static void main(String[] args) {
         try {
-            if (args.length == 1 && args[0].equals("--self-test")) {
+            if (args.length == 1 && args[0].equals("--bonus-test")) {
+                if (!BonusTests.run()) System.exit(1);
+            } else if ((args.length == 3 || args.length == 4) && args[0].equals("--bonus")) {
+                int depth = args.length == 4 ? Integer.parseInt(args[3]) : 200;
+                CommitAnalyzer.print(CommitAnalyzer.analyze(Path.of(args[1]), args[2], depth));
+            } else if (args.length == 1 && args[0].equals("--self-test")) {
                 RegressionTests.run();
             } else if (args.length == 1 && args[0].equals("--test")) {
                 if (!TestRunner.runAllTests("dataset")) System.exit(1);
@@ -20,6 +25,8 @@ public class Main {
                 System.err.println("Usage: java Main <old_file> <new_file>");
                 System.err.println("       java Main --test [test_folder]");
                 System.err.println("       java Main --self-test");
+                System.err.println("       java Main --bonus <git_repo> <fix_commit> [max_depth]");
+                System.err.println("       java Main --bonus-test");
                 System.exit(2);
             }
         } catch (IOException | RuntimeException e) {
